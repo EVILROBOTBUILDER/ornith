@@ -29,7 +29,7 @@ def test_submit_claim_complete():
     q = TaskQueue(EventStore())
     tid = q.submit("render", {"url": "https://x"})
     got = q.claim("w1")
-    assert got and got[0] == tid and got[1] == {"url": "https://x"}
+    assert got and got[0] == tid and got[1] == {"kind": "render", "payload": {"url": "https://x"}}
     st = q._state(tid)
     s2 = TaskQueue(q.store).submit  # unrelated op keeps store alive
     q.complete(tid, "w1", {"ok": True})

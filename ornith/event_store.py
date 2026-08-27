@@ -18,7 +18,7 @@ class ConcurrencyError(Exception):
 
 class EventStore:
     def __init__(self, path=":memory:"):
-        self._con = sqlite3.connect(path, check_same_thread=False)
+        self._con = sqlite3.connect(path, check_same_thread=False, timeout=10)
         self._con.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         self._con.executescript("""
@@ -33,16 +33,28 @@ class EventStore:
 
     def append(self, stream: str, etype: str, data: dict,
                expected_seq: int | None = None) -> int:
+        # BEGIN IMMEDIATE makes the head-check+insert one serialized write
+        # transaction ACROSS PROCESSES (a per-thread lock alone is not enough;
+        # verified by racing worker subprocesses 2026-08-26).
         with self._lock:
-            cur = self._con.execute(
-                "select max(seq) m from events where stream=?", (stream,)).fetchone()["m"]
-            if expected_seq is not None and (cur or 0) != expected_seq:
-                raise ConcurrencyError(f"{stream}: head={cur} expected={expected_seq}")
-            c = self._con.execute(
-                "insert into events(stream,type,data,ts) values(?,?,?,?)",
-                (stream, etype, json.dumps(data, separators=(",", ":")), time.time()))
+            self._con.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._con.execute(
+                    "select max(seq) m from events where stream=?", (stream,)
+                ).fetchone()["m"] or 0
+                if expected_seq is not None and cur != expected_seq:
+                    raise ConcurrencyError(
+                        f"{stream}: head={cur} expected={expected_seq}")
+                c = self._con.execute(
+                    "insert into events(stream,type,data,ts) values(?,?,?,?)",
+                    (stream, etype, json.dumps(data, separators=(",", ":")),
+                     time.time()))
+                rowid = c.lastrowid
+            except BaseException:
+                self._con.rollback()
+                raise
             self._con.commit()
-            return c.lastrowid
+            return rowid
 
     def read(self, stream: str | None = None, after_seq: int = 0,
              limit: int = 1000) -> list[dict]:

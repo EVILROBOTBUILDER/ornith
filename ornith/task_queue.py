@@ -43,9 +43,10 @@ class TaskQueue:
                 self.store.append(ev["stream"], "claimed",
                                   {"worker": worker, "ts": time.time()},
                                   expected_seq=st["seq"])
-                submitted = next(e for e in self.store.read(tid and ev["stream"])
-                                 if e["type"] == "submitted")
-                return tid, submitted["data"]["payload"]
+                sub = next(e for e in self.store.read(tid and ev["stream"])
+                           if e["type"] == "submitted")
+                # hand back the FULL submission envelope: {"kind", "payload"}
+                return tid, sub["data"]
             except ConcurrencyError:
                 continue   # lost race; next candidate
         return None
@@ -65,17 +66,15 @@ class TaskQueue:
                           expected_seq=st["seq"])
 
     def stats(self) -> dict:
-        counts = {"open": 0, "running": 0, "done": 0, "failed": 0}
+        """Derive from each task's HEAD event type (a submitted event persists
+        forever in its stream; counting events would double-report)."""
+        heads: dict[str, str] = {}
         for ev in self.store.read(limit=100000):
-            if not ev["stream"].startswith("task/"):
-                continue
-            t = ev["type"]
-            if t == "submitted":
-                counts["open"] += 1
-            elif t == "claimed":
-                counts["running"] += 1
-            elif t == "completed":
-                counts["done"] += 1; counts["running"] -= 1
-            elif t == "failed":
-                counts["failed"] += 1; counts["running"] -= 1
+            if ev["stream"].startswith("task/"):
+                heads[ev["stream"]] = ev["type"]
+        counts = {"open": 0, "running": 0, "done": 0, "failed": 0}
+        key = {"submitted": "open", "claimed": "running",
+               "completed": "done", "failed": "failed"}
+        for t in heads.values():
+            counts[key.get(t, "open")] += 1
         return counts
